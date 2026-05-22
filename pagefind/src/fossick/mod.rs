@@ -30,6 +30,7 @@ lazy_static! {
 }
 
 pub mod parser;
+mod cjk_ngrams;
 mod splitting;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -364,13 +365,35 @@ impl Fossicker {
 
         // TODO: Configure this or use segmenting across all languages
 
-        let segment_chunks = data.digest.split_whitespace();
+        let segment_chunks: Vec<&str> = data.digest.split_whitespace().collect();
 
         #[cfg(feature = "extended")]
         let should_segment = matches!(data.language.split('-').next().unwrap(), "zh" | "ja" | "th");
 
         #[cfg(feature = "extended")]
-        let coarse_segments = segment_chunks.map(|seg| {
+        if should_segment {
+            let plain_digest: String = segment_chunks
+                .iter()
+                .copied()
+                .filter(|w| !w.starts_with("___"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            for token in cjk_ngrams::index_tokens_for_text(&plain_digest) {
+                let entry = FossickedWord {
+                    position: 0,
+                    weight: 1,
+                    original_word: None,
+                };
+                if let Some(repeat) = map.get_mut(&token) {
+                    repeat.push(entry);
+                } else {
+                    map.insert(token, vec![entry]);
+                }
+            }
+        }
+
+        #[cfg(feature = "extended")]
+        let coarse_segments = segment_chunks.into_iter().map(|seg| {
             if seg.starts_with("___") {
                 Either::Left(seg)
             } else {
@@ -388,8 +411,9 @@ impl Fossicker {
         });
 
         #[cfg(not(feature = "extended"))]
-        let coarse_segments =
-            segment_chunks.map(|s| Either::<&str, core::slice::Iter<&str>>::Left(s));
+        let coarse_segments = segment_chunks
+            .into_iter()
+            .map(|s| Either::<&str, core::slice::Iter<&str>>::Left(s));
 
         let mut total_word_index = 0;
         let mut max_word_index = 0;
@@ -1112,6 +1136,29 @@ mod tests {
         let mut words = words.keys().collect::<Vec<_>>();
         words.sort();
         assert_eq!(words, vec!["hello", "👋"]);
+    }
+
+    #[cfg(feature = "extended")]
+    #[tokio::test]
+    async fn cjk_ngram_substring_tokens_indexed() {
+        let mut f = test_fossick(
+            [
+                "<html lang='zh-cn'><body>",
+                "<p data-pagefind-body>奥美品牌定位会议，天津自驾游。</p>",
+                "</body></html>",
+            ]
+            .concat(),
+        );
+
+        let (_, words, _, _) = f.parse_digest(&test_opts());
+
+        assert!(
+            words.contains_key("品牌定位"),
+            "expected substring n-gram 品牌定位, got keys: {:?}",
+            words.keys().collect::<Vec<_>>()
+        );
+        assert!(words.contains_key("天津自驾"));
+        assert!(words.contains_key("奥美"));
     }
 
     #[cfg(feature = "extended")]

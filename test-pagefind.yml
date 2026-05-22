@@ -1,0 +1,3 @@
+site: I:/pf/test-site-zh
+force_language: zh-cn
+include_characters: "+#._-"

@@ -27,6 +27,36 @@ const needsWordSegmentation = (lang: string | null): boolean => {
   return ["zh", "ja", "th"].includes(primaryLang);
 };
 
+const CJK_CHAR =
+  /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/u;
+
+const isCjkChar = (c: string) => CJK_CHAR.test(c);
+
+/** Han-only query with no spaces — use n-gram AND terms aligned with indexer. */
+const isContinuousCjkQuery = (q: string) => {
+  const t = q.trim();
+  if (t.length < 2 || /\s/.test(t)) return false;
+  const chars = [...t];
+  const han = chars.filter(isCjkChar);
+  return han.length >= 2 && han.length === chars.length;
+};
+
+const cjkNgramSearchTerms = (q: string): string => {
+  const han = [...q.trim()].filter(isCjkChar);
+  if (han.length < 2) return q.trim();
+  const grams = new Set<string>();
+  const maxN = Math.min(4, han.length);
+  for (let n = 2; n <= maxN; n++) {
+    for (let i = 0; i <= han.length - n; i++) {
+      grams.add(han.slice(i, i + n).join(""));
+    }
+  }
+  if (han.length <= 32) {
+    grams.add(han.join(""));
+  }
+  return [...grams].sort((a, b) => b.length - a.length).join(" ");
+};
+
 export class PagefindInstance {
   backend: any;
   decoder: TextDecoder;
@@ -574,14 +604,29 @@ export class PagefindInstance {
     }
 
     let trueLanguage: string | null = null;
+    let useCjkNgramQuery = false;
     try {
       trueLanguage = Intl.getCanonicalLocales(this.loadedLanguage)[0];
     } catch (err) {
       // Loaded language is not valid
     }
+
+    if (
+      !exact_search &&
+      trueLanguage &&
+      needsWordSegmentation(trueLanguage) &&
+      isContinuousCjkQuery(term)
+    ) {
+      useCjkNgramQuery = true;
+      term = cjkNgramSearchTerms(term);
+      log(`CJK n-gram search terms: ${term}`);
+    }
+
     const term_chunks: string[] = [];
 
-    if (trueLanguage && typeof Intl.Segmenter !== "undefined") {
+    if (useCjkNgramQuery) {
+      // Terms already space-separated n-grams; skip Intl word segmentation.
+    } else if (trueLanguage && typeof Intl.Segmenter !== "undefined") {
       const graphemeSegmenter = new Intl.Segmenter(trueLanguage, {
         granularity: "grapheme",
       });
